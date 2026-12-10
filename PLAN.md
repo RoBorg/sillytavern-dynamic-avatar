@@ -128,7 +128,7 @@ plate filled with a push-pull (mip) fill under the head/hair region; slight edge
 3. **Rig editor** — overlay of detected elements, drag to fix, add missing ones, pin brush.
 4. **Head turn + eye tracking + idle** ✅ (rig derived in JS from precomputed detections) — head rotates around the neck pivot using depth, eyes shift the iris texture inside landmark eye ellipses (only if visible + open), torso lean/lift around hips, breathing, idle wander + saccades.
 5. **Jiggle physics** ✅ — soft bodies placed at fixed fractions of booru_yolo boxes (depth-peak search was unreliable), skipped when centre-vs-rim depth bulge < 0.012 (flat chests); spring-damper driven by torso acceleration (gain 3), squash/stretch, bounce button + click-to-poke, per-body toggles.
-6. **Expressions** — blink, brows, mouth, interior, presets + blending, test buttons.
+6. **Expressions** ✅ — 15 channels (brows raise/tilt, blink, eye-smile lids, smile/frown per side, mouth open/wide, blush, gaze) blended smoothly; presets neutral/happy/sad/angry/surprised/smug/embarrassed; auto-blink with a painted closed eye for full closure; talk mouth flap. Mouth opening is disabled when the art already has an open mouth; eyes and brows only animate when detected (hidden or closed eyes are left alone).
 7. **SillyTavern extension** — replace character sprite; map ST expression labels
    (joy, anger, surprise, …) to presets; mouth flap while text streams / TTS plays;
    load rig from character folder.
