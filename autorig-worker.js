@@ -57,8 +57,10 @@ const BOORU_LABELS = ['head', 'bust', 'boob', 'shld', 'sideb', 'belly', 'nopan',
 // Model files: browser cache -> local models/ -> Hugging Face (then cached)
 // ---------------------------------------------------------------------------
 const localAvailable = new Map();   // file -> bool, checked once per worker
+let localDir = null;                 // null = unknown; false once a probe 404s (one console error, not eight)
 
 async function hasLocal(file) {
+  if (localDir === false) return false;
   if (!localAvailable.has(file)) {
     let ok = false;
     try {
@@ -66,6 +68,7 @@ async function hasLocal(file) {
       ok = r.ok && +r.headers.get('content-length') === MODELS[file].size;
     } catch { /* not served */ }
     localAvailable.set(file, ok);
+    if (localDir === null) localDir = ok;
   }
   return localAvailable.get(file);
 }

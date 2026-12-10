@@ -53,6 +53,12 @@
     background: rgba(40, 80, 140, 0.35); border: 3px dashed #6af; font-size: 22px; pointer-events: none;
   }
   body.dragging #drop { display: flex; }
+  /* Embedded (e.g. in SillyTavern): just the character on a transparent background. */
+  html.embed { color-scheme: normal; }   /* must match the iframe element's, or Chrome paints it opaque */
+  html.embed, html.embed body { background: transparent; }
+  html.embed #panel, html.embed #drop { display: none !important; }
+  html.embed #rigging .title { font-size: 14px; }
+  html.embed #progress { width: 60%; max-width: 220px; }
   .hint { color: #777; font-size: 11px; margin-top: 4px; }
 </style>
 </head>
@@ -99,6 +105,12 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
+
+// Embedded mode (index.html?embed=1): no panel, transparent background, driven by postMessage
+// from the parent page (see st-extension.js). The standalone page is the test bench.
+const EMBED = new URLSearchParams(location.search).has('embed');
+if (EMBED) document.documentElement.classList.add('embed');
+const embed = { background: false, followMouse: true, talking: false };
 
 // ---------------------------------------------------------------------------
 // Settings (generated controls)
@@ -212,7 +224,10 @@ function resetAll() {
   setPreset('neutral');
 }
 
-function status(msg) { $('status').textContent = msg; }
+function status(msg) {
+  $('status').textContent = msg;
+  if (EMBED) parent.postMessage({ source: 'dynamic-avatar', type: 'status', text: msg }, location.origin);
+}
 
 // ---------------------------------------------------------------------------
 // Image-processing helpers (CPU, at "work" resolution)
@@ -904,7 +919,7 @@ const gfx = {};
 
 function initGL() {
   const canvas = $('gl');
-  const gl = canvas.getContext('webgl2', { antialias: true, premultipliedAlpha: true, alpha: false });
+  const gl = canvas.getContext('webgl2', { antialias: true, premultipliedAlpha: true, alpha: EMBED });
   if (!gl) throw new Error('WebGL2 not available');
   gfx.gl = gl;
   const sh = (type, src) => {
@@ -1008,10 +1023,11 @@ function resize() {
   const cw = Math.round(innerWidth * dpr), ch = Math.round(innerHeight * dpr);
   for (const c of [$('gl'), $('overlay')]) { c.width = cw; c.height = ch; }
   const aspect = avatar.aspect || 1;
-  const pad = 0.94;
+  const pad = EMBED ? 1 : 0.94;
   let h = ch * pad, w = h * aspect;
   if (w > cw * pad) { w = cw * pad; h = w / aspect; }
-  Object.assign(view, { x: (cw - w) / 2, y: (ch - h) / 2, w, h, cw, ch, dpr, ov: OVERSCAN * h });
+  const y = EMBED ? ch - h : (ch - h) / 2;
+  Object.assign(view, { x: (cw - w) / 2, y, w, h, cw, ch, dpr, ov: OVERSCAN * h });
   buildMesh();
 }
 
@@ -1022,7 +1038,7 @@ const toUV = (px, py) => [(px - view.x + view.ov) / (view.w + 2 * view.ov), (py 
 function draw(st) {
   const gl = gfx.gl;
   gl.viewport(0, 0, view.cw, view.ch);
-  gl.clearColor(0.086, 0.086, 0.1, 1);
+  if (EMBED) gl.clearColor(0, 0, 0, 0); else gl.clearColor(0.086, 0.086, 0.1, 1);
   gl.disable(gl.SCISSOR_TEST);
   gl.clear(gl.COLOR_BUFFER_BIT);
   if (!avatar.bitmap) return;
@@ -1119,7 +1135,7 @@ function draw(st) {
   };
   gl.disable(gl.BLEND);
   if (S.layers && avatar.hasMask) {
-    drawTris(0);
+    if (!EMBED || embed.background) drawTris(0);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   }
@@ -1357,7 +1373,7 @@ function stepExpression(dt, time) {
   }
 
   // Talking: random syllable-rate jaw movement.
-  if (S.talk) {
+  if (S.talk || embed.talking) {
     if (time > st.talkNext) {
       st.talkTarget = Math.random() < 0.15 ? 0 : 0.12 + Math.random() * 0.45;
       st.talkNext = time + 0.07 + Math.random() * 0.12;
@@ -1730,6 +1746,69 @@ addEventListener('resize', resize);
 window.__avatar = { avatar, st, S, setPreset, autoRig };
 
 // ---------------------------------------------------------------------------
+// Embedded API (postMessage from the parent page, same origin only)
+// ---------------------------------------------------------------------------
+// SillyTavern's expression labels (Character Expressions defaults) -> our presets.
+const LABEL_PRESETS = {
+  happy: ['joy', 'amusement', 'admiration', 'approval', 'caring', 'excitement', 'gratitude', 'love', 'optimism', 'relief'],
+  sad: ['sadness', 'grief', 'remorse', 'disappointment'],
+  angry: ['anger', 'annoyance', 'disapproval', 'disgust'],
+  surprised: ['surprise', 'realization', 'fear'],
+  smug: ['pride', 'desire', 'curiosity'],
+  embarrassed: ['embarrassment', 'nervousness'],
+  neutral: ['neutral', 'confusion'],
+};
+function presetForLabel(label) {
+  const l = String(label || '').toLowerCase();
+  if (PRESETS[l]) return l;
+  for (const [preset, labels] of Object.entries(LABEL_PRESETS)) if (labels.includes(l)) return preset;
+  return 'neutral';
+}
+
+let embedLoadUrl = null;
+async function embedLoad(url, name) {
+  embedLoadUrl = url;
+  try {
+    const r = await fetch(url, { cache: 'no-cache' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const imageBlob = await r.blob();
+    if (embedLoadUrl !== url) return;   // superseded
+    await setAvatar({ imageBlob, name });
+    setPreset('neutral');
+    avatar.needsRig = true;
+    autoRig();
+  } catch (err) {
+    status(`Could not load ${name || url}: ${err.message}`);
+  }
+}
+
+if (EMBED) {
+  addEventListener('message', (e) => {
+    if (e.source !== parent || e.origin !== location.origin) return;
+    const m = e.data || {};
+    switch (m.type) {
+      case 'load': embedLoad(m.url, m.name); break;
+      case 'pointer':
+        if (!embed.followMouse) break;
+        mouse.x = m.x * view.dpr;
+        mouse.y = m.y * view.dpr;
+        mouse.inside = m.inside !== false;
+        if (mouse.inside) mouse.lastMove = performance.now();
+        break;
+      case 'talk': embed.talking = !!m.on; break;
+      case 'expression': setPreset(presetForLabel(m.label)); break;
+      case 'settings':
+        for (const k of Object.keys(embed)) if (k in m && k !== 'talking') embed[k] = !!m[k];
+        if (!embed.followMouse) mouse.inside = false;
+        break;
+      case 'rerig': autoRig({ force: true }); break;
+      case 'bounce': bounce(); break;
+      default: break;
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Boot
 // ---------------------------------------------------------------------------
 try {
@@ -1739,8 +1818,12 @@ try {
   avatar.rig = { head: null, eyes: [], bodies: [], chest: null, bottomY: 1, shoulderY: 0.3, notes: [] };
   resize();
   requestAnimationFrame(frame);
-  initTests();
-  refreshModelStatus();
+  if (EMBED) {
+    parent.postMessage({ source: 'dynamic-avatar', type: 'ready' }, location.origin);
+  } else {
+    initTests();
+    refreshModelStatus();
+  }
 } catch (err) {
   status(`Error: ${err.message}`);
   console.error(err);

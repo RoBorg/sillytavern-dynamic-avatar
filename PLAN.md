@@ -132,15 +132,15 @@ plate filled with a push-pull (mip) fill under the head/hair region; slight edge
 4. **Head turn + eye tracking + idle** ✅ (rig derived in JS from precomputed detections) — head rotates around the neck pivot using depth, eyes shift the iris texture inside landmark eye ellipses (only if visible + open), torso lean/lift around hips, breathing, idle wander + saccades.
 5. **Jiggle physics** ✅ — soft bodies placed at fixed fractions of booru_yolo boxes (depth-peak search was unreliable), skipped when centre-vs-rim depth bulge < 0.012 (flat chests); spring-damper driven by torso acceleration (gain 3), squash/stretch, bounce button + click-to-poke, per-body toggles.
 6. **Expressions** ✅ — 15 channels (brows raise/tilt, blink, eye-smile lids, smile/frown per side, mouth open/wide, blush, gaze) blended smoothly; presets neutral/happy/sad/angry/surprised/smug/embarrassed; auto-blink with a painted closed eye for full closure; talk mouth flap. Mouth opening is disabled when the art already has an open mouth; eyes and brows only animate when detected (hidden or closed eyes are left alone).
-7. **SillyTavern extension** — replace character sprite; map ST expression labels
-   (joy, anger, surprise, …) to presets; mouth flap while text streams / TTS plays;
-   load rig from character folder.
+7. **SillyTavern extension** (in progress) — repo root is the extension (`manifest.json`, `st-extension.js/.css`); it shows `index.html?embed=1` in a transparent iframe (own JS/CSS scope, postMessage API: load, pointer, talk, expression, settings, rerig). Shows the current character's avatar (group: last speaker), rigged in the browser (single-threaded there, ~25 s first time; SillyTavern doesn't send COEP) and cached. Gaze follows the mouse across the whole window; mouth flaps while a reply streams (or for a length-based time when not streamed); each new reply is classified with Character Expressions' `getExpressionLabel` (local classifier if that is set to None) and mapped to a preset. Draggable with MovingUI; size and toggles in the extension settings. Dev install: `node tools/install-sillytavern.mjs <extensions folder>`. Still to do: TTS-driven mouth, per-character settings.
 
 ## Files
 
 - `index.html` — the app
 - `autorig-worker.js` — in-browser detection (onnxruntime-web)
 - `vendor/onnxruntime-web/` — the ONNX runtime (committed, MIT)
+- `manifest.json`, `st-extension.js`, `st-extension.css` — the SillyTavern extension
+- `tools/install-sillytavern.mjs` — copy the extension into a SillyTavern extensions folder
 - `tools/serve.mjs` — local server with cross-origin isolation headers: `node tools/serve.mjs`
 - `models/` — optional local copy of the models (gitignored)
 - `test-avatars/`, `rigs/` — sample images and rigs saved for them by the old Python tool (gitignored; the
