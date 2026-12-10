@@ -30,6 +30,9 @@
   #panel button:hover { background: #36485c; }
   #presetButtons { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
   #presetButtons button.active { background: #4a6a8a; border-color: #8ac; }
+  #progress { height: 4px; background: #234; border-radius: 2px; margin-top: 6px; overflow: hidden; }
+  #progressBar { height: 100%; width: 0; background: #6a9; transition: width 0.3s; }
+  #panel button:disabled { opacity: 0.5; cursor: default; }
   #status { color: #8a8; min-height: 1.4em; margin-top: 8px; font-size: 12px; }
   #drop {
     position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
@@ -52,7 +55,9 @@
     <label>Test image</label>
     <select id="testSelect"><option value="">(none found)</option></select>
     <div class="row"><input type="file" id="fileInput" multiple accept="image/*,.json"></div>
-    <div class="hint">Or drag &amp; drop. Files named <i>*depth*.png</i>, <i>*mask*.png</i> and a <i>.json</i> are used as rig inputs.</div>
+    <div class="hint">Or drag &amp; drop. A plain image is rigged in the browser; files named <i>*depth*.png</i>, <i>*mask*.png</i> and a <i>.json</i> are used as rig inputs instead.</div>
+    <div class="row"><button id="detectBtn" title="Run all detectors on this image in the browser, ignoring any saved rig">Detect in browser</button><button id="downloadRig" title="Save detect.json, depth.png and mask.png for this image">Download rig</button></div>
+    <div id="progress" hidden><div id="progressBar"></div></div>
   </section>
   <section id="exprSection">
     <h4>Expression</h4>
@@ -96,6 +101,8 @@ const CONTROL_SPEC = [
   { section: 'Camera', closed: true },
   { id: 'strength', label: 'Parallax', min: 0, max: 0.2, step: 0.005, value: 0.025 },
   { id: 'pivot', label: 'Pivot depth', min: -0.5, max: 0.5, step: 0.01, value: 0 },
+  { section: 'Detection', closed: true },
+  { id: 'backend', label: 'Backend', type: 'select', value: 0, options: ['WASM (CPU)', 'WebGPU (experimental)'] },
   { section: 'Debug', closed: true },
   { id: 'smooth', label: 'Depth smoothing', min: 0, max: 0.05, step: 0.002, value: 0.01, rebuild: 'aux' },
   { id: 'mesh', label: 'Mesh resolution', min: 20, max: 400, step: 10, value: 200, rebuild: 'mesh' },
@@ -580,6 +587,7 @@ async function setAvatar({ imageBlob, depthBlob, maskBlob, detect, name }) {
   avatar.mask = maskBlob ? channel(bitmapPixels(await blobToBitmap(maskBlob), w, h), 0) : null;
   avatar.detect = detect || null;
   avatar.name = name || '';
+  Object.assign(avatar, { imageBlob, depthBlob: depthBlob || null, maskBlob: maskBlob || null });
 
   uploadImage(gfx.imgTex, bmp);
   buildAux();
@@ -1244,6 +1252,8 @@ $('gl').addEventListener('pointerdown', (e) => {
 });
 $('bounce').addEventListener('click', bounce);
 $('resetAll').addEventListener('click', resetAll);
+$('detectBtn').addEventListener('click', () => autoRig({ force: true }));
+$('downloadRig').addEventListener('click', downloadRig);
 function bounce() { st.hop = { t: 0, amp: 0.008 + Math.random() * 0.004 }; }
 
 // Gaze target relative to the head (or image centre) on screen.
@@ -1479,6 +1489,123 @@ async function initTests() {
   await loadTest(sel.value);
 }
 
+// ---------------------------------------------------------------------------
+// Auto-rig in the browser (autorig-worker.js), cached in IndexedDB by image hash
+// ---------------------------------------------------------------------------
+const RIG_VERSION = 1;   // bump when detection output changes, to invalidate cached rigs
+let rigWorker = null, rigJob = 0;
+
+function idb() {
+  return new Promise((resolve, reject) => {
+    const r = indexedDB.open('dynamic-avatar', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('rigs');
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
+}
+async function idbRun(mode, fn) {
+  const db = await idb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('rigs', mode);
+    const req = fn(tx.objectStore('rigs'));
+    tx.oncomplete = () => { db.close(); resolve(req.result); };
+    tx.onerror = () => { db.close(); reject(tx.error); };
+  });
+}
+const rigCacheGet = (key) => idbRun('readonly', (st) => st.get(key)).catch(() => null);
+const rigCachePut = (key, v) => idbRun('readwrite', (st) => st.put(v, key)).catch(() => null);
+
+async function imageKey(blob) {
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()));
+  return `v${RIG_VERSION}:` + [...h].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function showProgress(frac) {
+  $('progress').hidden = frac === null;
+  $('progressBar').style.width = `${Math.round((frac || 0) * 100)}%`;
+}
+
+// Run every detector on `imageBlob` in a worker. Resolves to { detect, depthBlob, maskBlob }.
+async function detectInBrowser(imageBlob, name, onProgress) {
+  if (!rigWorker) {
+    rigWorker = new Worker('autorig-worker.js', { type: 'module' });
+  }
+  const id = ++rigJob;
+  const bitmap = await createImageBitmap(imageBlob, { imageOrientation: 'from-image' });
+  const backend = S.backend === 1 ? 'webgpu' : 'wasm';
+  return new Promise((resolve, reject) => {
+    const onMsg = (e) => {
+      const m = e.data;
+      if (m.id !== id) return;
+      if (m.type === 'progress') { onProgress(m); return; }
+      rigWorker.removeEventListener('message', onMsg);
+      rigWorker.removeEventListener('error', onErr);
+      if (m.type === 'done') resolve(m); else reject(new Error(m.message));
+    };
+    const onErr = (e) => {
+      rigWorker.removeEventListener('message', onMsg);
+      rigWorker.removeEventListener('error', onErr);
+      rigWorker = null;   // a failed module worker cannot be reused
+      reject(new Error(e.message || 'auto-rig worker failed to start (are vendor/ and models/web/ set up?)'));
+    };
+    rigWorker.addEventListener('message', onMsg);
+    rigWorker.addEventListener('error', onErr);
+    rigWorker.postMessage({ type: 'run', id, bitmap, name, backend }, [bitmap]);
+  });
+}
+
+// Rig the current image: use the cached result unless `force`, otherwise detect and cache.
+let rigBusy = false;
+async function autoRig({ force = false } = {}) {
+  const { imageBlob, name } = avatar;
+  if (!imageBlob || rigBusy) return;
+  if (location.protocol === 'file:') { status('Auto-rig needs the page served over http (see tools/serve.py).'); return; }
+  rigBusy = true;
+  $('detectBtn').disabled = true;
+  const t0 = performance.now();
+  try {
+    const key = await imageKey(imageBlob);
+    let r = force ? null : await rigCacheGet(key);
+    const cached = !!r;
+    if (!r) {
+      showProgress(0);
+      r = await detectInBrowser(imageBlob, name, (m) => {
+        status(`Detecting: ${m.step} (${m.index + 1}/${m.total})…`);
+        showProgress(m.index / m.total);
+      });
+      r = { detect: r.detect, depthBlob: r.depthBlob, maskBlob: r.maskBlob, timings: r.timings, backend: r.backend };
+      await rigCachePut(key, r);
+    }
+    if (avatar.imageBlob !== imageBlob) return;   // another image was loaded meanwhile
+    await setAvatar({ imageBlob, depthBlob: r.depthBlob, maskBlob: r.maskBlob, detect: r.detect, name });
+    const secs = ((performance.now() - t0) / 1000).toFixed(1);
+    status($('status').textContent + (cached ? ' · rig from cache' : ` · detected in ${secs}s (${r.backend})`));
+    console.info('auto-rig', cached ? 'cached' : r.timings, r.backend);
+  } catch (err) {
+    status(`Auto-rig failed: ${err.message}`);
+    console.error(err);
+  } finally {
+    rigBusy = false;
+    $('detectBtn').disabled = false;
+    showProgress(null);
+  }
+}
+
+function downloadRig() {
+  if (!avatar.detect || !avatar.depthBlob) { status('No rig to download for this image yet.'); return; }
+  const base = (avatar.name || 'avatar').replace(/\.[^.]+$/, '');
+  const save = (blob, file) => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${base}-${file}`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  save(new Blob([JSON.stringify(avatar.detect, null, 1)], { type: 'application/json' }), 'detect.json');
+  save(avatar.depthBlob, 'depth.png');
+  if (avatar.maskBlob) save(avatar.maskBlob, 'mask.png');
+}
+
 async function loadFiles(files) {
   let imageBlob = null, depthBlob = null, maskBlob = null, detect = null, name = '';
   for (const f of files) {
@@ -1490,6 +1617,8 @@ async function loadFiles(files) {
   }
   if (!imageBlob) { status('No image in dropped files.'); return; }
   await setAvatar({ imageBlob, depthBlob, maskBlob, detect, name });
+  // A bare image: show it straight away, then rig it in the background.
+  if (!detect && !depthBlob && !maskBlob) autoRig();
 }
 
 addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('dragging'); });
@@ -1499,7 +1628,11 @@ addEventListener('drop', (e) => {
   document.body.classList.remove('dragging');
   loadFiles([...e.dataTransfer.files]);
 });
-$('fileInput').addEventListener('change', (e) => loadFiles([...e.target.files]));
+$('fileInput').addEventListener('change', (e) => {
+  const files = [...e.target.files];
+  e.target.value = '';   // so choosing the same file again still fires 'change'
+  loadFiles(files);
+});
 $('testSelect').addEventListener('change', (e) => loadTest(e.target.value));
 $('panelHead').addEventListener('click', () => {
   $('panel').classList.toggle('collapsed');
@@ -1508,7 +1641,7 @@ $('panelHead').addEventListener('click', () => {
 addEventListener('resize', resize);
 
 // Expose for debugging / automated tests.
-window.__avatar = { avatar, st, S, setPreset };
+window.__avatar = { avatar, st, S, setPreset, autoRig };
 
 // ---------------------------------------------------------------------------
 // Boot

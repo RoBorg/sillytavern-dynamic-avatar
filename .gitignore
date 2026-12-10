@@ -5,6 +5,8 @@ __pycache__/
 
 # Downloaded ML models (hundreds of MB; fetched separately)
 models/
+# onnxruntime-web runtime (fetched by tools/setup_web.py)
+vendor/
 
 # Test images and the rig data derived from them (personal/adult images; regenerate
 # rigs with tools/precompute.py)
