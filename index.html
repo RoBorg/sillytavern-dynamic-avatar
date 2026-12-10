@@ -30,8 +30,22 @@
   #panel button:hover { background: #36485c; }
   #presetButtons { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
   #presetButtons button.active { background: #4a6a8a; border-color: #8ac; }
-  #progress { height: 4px; background: #234; border-radius: 2px; margin-top: 6px; overflow: hidden; }
-  #progressBar { height: 100%; width: 0; background: #6a9; transition: width 0.3s; }
+  #gl { transition: opacity 0.5s, filter 0.5s; }
+  body.rigging #gl { opacity: 0.3; filter: grayscale(0.5); }
+  #rigging {
+    position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 10px; pointer-events: none; opacity: 0; transition: opacity 0.4s; text-shadow: 0 1px 4px #000;
+  }
+  body.rigging #rigging { opacity: 1; }
+  #rigging .spinner {
+    width: 44px; height: 44px; border-radius: 50%; border: 3px solid rgba(255,255,255,0.15); border-top-color: #8cf;
+    animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #rigging .title { font-size: 17px; font-weight: 600; color: #eef; }
+  #rigStep { color: #9ab; min-height: 1.4em; }
+  #progress { width: 220px; height: 4px; background: rgba(255,255,255,0.12); border-radius: 2px; overflow: hidden; }
+  #progressBar { height: 100%; width: 0; background: #8cf; transition: width 0.3s; }
   #panel button:disabled { opacity: 0.5; cursor: default; }
   #status { color: #8a8; min-height: 1.4em; margin-top: 8px; font-size: 12px; }
   #drop {
@@ -43,6 +57,12 @@
 </style>
 </head>
 <body>
+<div id="rigging">
+  <div class="spinner"></div>
+  <div class="title">Rigging avatar…</div>
+  <div id="rigStep"></div>
+  <div id="progress"><div id="progressBar"></div></div>
+</div>
 <div id="stage">
   <canvas id="gl"></canvas>
   <canvas id="overlay"></canvas>
@@ -57,7 +77,6 @@
     <div class="row"><input type="file" id="fileInput" multiple accept="image/*,.json"></div>
     <div class="hint">Or drag &amp; drop. A plain image is rigged in the browser; files named <i>*depth*.png</i>, <i>*mask*.png</i> and a <i>.json</i> are used as rig inputs instead.</div>
     <div class="row"><button id="detectBtn" title="Run all detectors on this image in the browser, ignoring any saved rig">Detect in browser</button><button id="downloadRig" title="Save detect.json, depth.png and mask.png for this image">Download rig</button></div>
-    <div id="progress" hidden><div id="progressBar"></div></div>
   </section>
   <section id="exprSection">
     <h4>Expression</h4>
@@ -1464,6 +1483,7 @@ async function loadTest(name) {
       fetch(`rigs/${name}/detect.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
     ]);
     await setAvatar({ imageBlob, depthBlob, maskBlob, detect, name });
+    avatar.needsRig = false;
     localStorage.setItem('dynamic-avatar.lastTest', name);
   } catch (err) {
     status(`Failed: ${err.message}`);
@@ -1520,9 +1540,11 @@ async function imageKey(blob) {
   return `v${RIG_VERSION}:` + [...h].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function showProgress(frac) {
-  $('progress').hidden = frac === null;
+// Fade the image and show the rigging overlay; frac === null hides it.
+function showProgress(frac, step = '') {
+  document.body.classList.toggle('rigging', frac !== null);
   $('progressBar').style.width = `${Math.round((frac || 0) * 100)}%`;
+  $('rigStep').textContent = step;
 }
 
 // Run every detector on `imageBlob` in a worker. Resolves to { detect, depthBlob, maskBlob }.
@@ -1568,16 +1590,19 @@ async function autoRig({ force = false } = {}) {
     let r = force ? null : await rigCacheGet(key);
     const cached = !!r;
     if (!r) {
-      showProgress(0);
+      showProgress(0, 'Starting…');
       r = await detectInBrowser(imageBlob, name, (m) => {
-        status(`Detecting: ${m.step} (${m.index + 1}/${m.total})…`);
-        showProgress(m.index / m.total);
+        const step = `Detecting ${m.step} (${m.index + 1}/${m.total})`;
+        status(`${step}…`);
+        showProgress(m.index / m.total, step);
       });
+      showProgress(1, 'Building rig');
       r = { detect: r.detect, depthBlob: r.depthBlob, maskBlob: r.maskBlob, timings: r.timings, backend: r.backend };
       await rigCachePut(key, r);
     }
     if (avatar.imageBlob !== imageBlob) return;   // another image was loaded meanwhile
     await setAvatar({ imageBlob, depthBlob: r.depthBlob, maskBlob: r.maskBlob, detect: r.detect, name });
+    avatar.needsRig = false;
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     status($('status').textContent + (cached ? ' · rig from cache' : ` · detected in ${secs}s (${r.backend})`));
     console.info('auto-rig', cached ? 'cached' : r.timings, r.backend);
@@ -1588,6 +1613,8 @@ async function autoRig({ force = false } = {}) {
     rigBusy = false;
     $('detectBtn').disabled = false;
     showProgress(null);
+    // An image dropped while this one was rigging still needs its own rig.
+    if (avatar.needsRig && avatar.imageBlob !== imageBlob) autoRig();
   }
 }
 
@@ -1618,7 +1645,8 @@ async function loadFiles(files) {
   if (!imageBlob) { status('No image in dropped files.'); return; }
   await setAvatar({ imageBlob, depthBlob, maskBlob, detect, name });
   // A bare image: show it straight away, then rig it in the background.
-  if (!detect && !depthBlob && !maskBlob) autoRig();
+  avatar.needsRig = !detect && !depthBlob && !maskBlob;
+  if (avatar.needsRig) autoRig();
 }
 
 addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('dragging'); });
