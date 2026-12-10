@@ -1,0 +1,19 @@
+# Python environment (conda env created in-project)
+.venv/
+__pycache__/
+*.pyc
+
+# Downloaded ML models (hundreds of MB; fetched separately)
+models/
+
+# Test images and the rig data derived from them (personal/adult images; regenerate
+# rigs with tools/precompute.py)
+test-avatars/
+rigs/
+
+# Editor / OS clutter
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*:Zone.Identifier
