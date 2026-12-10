@@ -112,9 +112,13 @@ plate filled with a push-pull (mip) fill under the head/hair region; slight edge
 ## Offline / packaging
 
 - Zero CDN. Renderer is plain WebGL2 + vanilla JS.
-- ML: onnxruntime-web WASM in `vendor/`, models in `models/` (downloaded once by
-  `tools/fetch-models.sh`, ~300–400 MB total). Needs serving over http
-  (`python3 -m http.server`) — fine, since SillyTavern serves files anyway.
+- ML: onnxruntime-web 1.31.1 committed in `vendor/` (~29 MB). The eight models (626 MB) are
+  downloaded from Hugging Face on first use at pinned revisions, size- and SHA-256-checked,
+  and kept in Cache Storage (persistent storage requested), so rigging is offline afterwards.
+  A local `models/*.onnx` copy is used instead when present (offline installs, tests).
+- Needs serving over http (module worker, fetch): any static server, or SillyTavern itself.
+  `tools/serve.mjs` (Node, no dependencies) adds cross-origin isolation for threaded WASM.
+- No Python anywhere.
 - Viewer still works from `file://` with a previously saved rig, no models needed.
 - Respect EXIF orientation when loading photos (createImageBitmap with imageOrientation: 'from-image').
 
@@ -122,8 +126,8 @@ plate filled with a push-pull (mip) fill under the head/hair region; slight edge
 
 0. **Detector spike** — run each model on the test images (Python + onnxruntime, scratch only),
    render overlays, decide which models earn their place.
-1. **Viewer skeleton** ✅ — WebGL2 grid mesh, two layers (character over a filled background plate), mouse parallax from precomputed depth (`tools/precompute.py`), debug views + detection overlay.
-2. **Auto-rig in browser** ✅ — `autorig-worker.js` runs all eight models with onnxruntime-web in a module worker (multi-threaded WASM when served cross-origin isolated by `tools/serve.py`: ~5–6 s per image, ~20 s single-threaded). Ports of the imgutils pre/post-processing match `precompute.py` on all 7 test images (boxes within ~1 px, mask IoU ≥ 0.997, depth diff < 0.5 %, identical rigs). The DWPose person box comes from the mask's extent instead of a separate person detector. Results cached in IndexedDB by image SHA-256; a bare dropped image is shown at once and rigged in the background; "Download rig" saves detect.json/depth.png/mask.png. WebGPU is opt-in (experimental): it matched WASM in a software-GPU test except HRNet landmarks, which drift, so landmarks always run on WASM.
+1. **Viewer skeleton** ✅ — WebGL2 grid mesh, two layers (character over a filled background plate), mouse parallax from depth (originally precomputed in Python, now from the browser auto-rig), debug views + detection overlay.
+2. **Auto-rig in browser** ✅ — `autorig-worker.js` runs all eight models with onnxruntime-web in a module worker (multi-threaded WASM when served cross-origin isolated by `tools/serve.mjs`: ~5–6 s per image, ~20 s single-threaded). Ports of the imgutils pre/post-processing matched the (since removed) Python precompute on all 7 test images (boxes within ~1 px, mask IoU ≥ 0.997, depth diff < 0.5 %, identical rigs). The DWPose person box comes from the mask's extent instead of a separate person detector. Results cached in IndexedDB by image SHA-256; a bare dropped image is shown at once and rigged in the background; "Download rig" saves detect.json/depth.png/mask.png. WebGPU is opt-in (experimental): it matched WASM in a software-GPU test except HRNet landmarks, which drift, so landmarks always run on WASM.
 3. **Rig editor** — overlay of detected elements, drag to fix, add missing ones, pin brush.
 4. **Head turn + eye tracking + idle** ✅ (rig derived in JS from precomputed detections) — head rotates around the neck pivot using depth, eyes shift the iris texture inside landmark eye ellipses (only if visible + open), torso lean/lift around hips, breathing, idle wander + saccades.
 5. **Jiggle physics** ✅ — soft bodies placed at fixed fractions of booru_yolo boxes (depth-peak search was unreliable), skipped when centre-vs-rim depth bulge < 0.012 (flat chests); spring-damper driven by torso acceleration (gain 3), squash/stretch, bounce button + click-to-poke, per-body toggles.
@@ -136,7 +140,8 @@ plate filled with a push-pull (mip) fill under the head/hair region; slight edge
 
 - `index.html` — the app
 - `autorig-worker.js` — in-browser detection (onnxruntime-web)
-- `tools/setup_web.py` — fetches `vendor/onnxruntime-web/` and links the models into `models/web/` (both gitignored, ~670 MB)
-- `tools/serve.py` — local server with cross-origin isolation headers (multi-threaded WASM)
-- `tools/precompute.py` — the same detection in Python, writes `rigs/` for the test images
-- `test-avatars/`, `rigs/` — sample images and their precomputed rigs (gitignored)
+- `vendor/onnxruntime-web/` — the ONNX runtime (committed, MIT)
+- `tools/serve.mjs` — local server with cross-origin isolation headers: `node tools/serve.mjs`
+- `models/` — optional local copy of the models (gitignored)
+- `test-avatars/`, `rigs/` — sample images and rigs saved for them by the old Python tool (gitignored; the
+  test-image list reads `rigs/index.json` when present)

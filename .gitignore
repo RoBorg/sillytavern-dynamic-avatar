@@ -1,15 +1,8 @@
-# Python environment (conda env created in-project)
-.venv/
-__pycache__/
-*.pyc
-
-# Downloaded ML models (hundreds of MB; fetched separately)
+# Optional local copy of the detection models (the page downloads them from Hugging Face
+# when this folder is absent)
 models/
-# onnxruntime-web runtime (fetched by tools/setup_web.py)
-vendor/
 
-# Test images and the rig data derived from them (personal/adult images; regenerate
-# rigs with tools/precompute.py)
+# Test images and rigs saved for them (personal/adult images)
 test-avatars/
 rigs/
 

@@ -59,7 +59,7 @@
 <body>
 <div id="rigging">
   <div class="spinner"></div>
-  <div class="title">Rigging avatar…</div>
+  <div class="title" id="rigTitle">Rigging avatar…</div>
   <div id="rigStep"></div>
   <div id="progress"><div id="progressBar"></div></div>
 </div>
@@ -77,6 +77,8 @@
     <div class="row"><input type="file" id="fileInput" multiple accept="image/*,.json"></div>
     <div class="hint">Or drag &amp; drop. A plain image is rigged in the browser; files named <i>*depth*.png</i>, <i>*mask*.png</i> and a <i>.json</i> are used as rig inputs instead.</div>
     <div class="row"><button id="detectBtn" title="Run all detectors on this image in the browser, ignoring any saved rig">Detect in browser</button><button id="downloadRig" title="Save detect.json, depth.png and mask.png for this image">Download rig</button></div>
+    <div class="hint" id="modelStatus"></div>
+    <div class="row"><button id="modelDownload" hidden title="Download the detection models now (~600 MB, once) so rigging works offline">Download models</button><button id="modelClear" hidden title="Delete the downloaded detection models from this browser">Delete models</button></div>
   </section>
   <section id="exprSection">
     <h4>Expression</h4>
@@ -1273,6 +1275,8 @@ $('bounce').addEventListener('click', bounce);
 $('resetAll').addEventListener('click', resetAll);
 $('detectBtn').addEventListener('click', () => autoRig({ force: true }));
 $('downloadRig').addEventListener('click', downloadRig);
+$('modelDownload').addEventListener('click', () => modelAction('download'));
+$('modelClear').addEventListener('click', () => modelAction('clear'));
 function bounce() { st.hop = { t: 0, amp: 0.008 + Math.random() * 0.004 }; }
 
 // Gaze target relative to the head (or image centre) on screen.
@@ -1541,39 +1545,92 @@ async function imageKey(blob) {
 }
 
 // Fade the image and show the rigging overlay; frac === null hides it.
-function showProgress(frac, step = '') {
+function showProgress(frac, step = '', title = 'Rigging avatar…') {
   document.body.classList.toggle('rigging', frac !== null);
+  $('rigTitle').textContent = title;
   $('progressBar').style.width = `${Math.round((frac || 0) * 100)}%`;
   $('rigStep').textContent = step;
 }
 
-// Run every detector on `imageBlob` in a worker. Resolves to { detect, depthBlob, maskBlob }.
-async function detectInBrowser(imageBlob, name, onProgress) {
-  if (!rigWorker) {
-    rigWorker = new Worker('autorig-worker.js', { type: 'module' });
-  }
-  const id = ++rigJob;
-  const bitmap = await createImageBitmap(imageBlob, { imageOrientation: 'from-image' });
-  const backend = S.backend === 1 ? 'webgpu' : 'wasm';
+// Send a request to the auto-rig worker; resolves with its 'done' reply. `on` receives
+// 'progress' (detection step) and 'download' (model bytes) messages.
+function workerCall(msg, transfer = [], on = {}) {
+  if (!rigWorker) rigWorker = new Worker('autorig-worker.js', { type: 'module' });
+  const w = rigWorker, id = ++rigJob;
   return new Promise((resolve, reject) => {
+    const cleanup = () => { w.removeEventListener('message', onMsg); w.removeEventListener('error', onErr); };
     const onMsg = (e) => {
       const m = e.data;
       if (m.id !== id) return;
-      if (m.type === 'progress') { onProgress(m); return; }
-      rigWorker.removeEventListener('message', onMsg);
-      rigWorker.removeEventListener('error', onErr);
+      if (m.type === 'progress') { on.progress?.(m); return; }
+      if (m.type === 'download') { on.download?.(m); return; }
+      cleanup();
       if (m.type === 'done') resolve(m); else reject(new Error(m.message));
     };
     const onErr = (e) => {
-      rigWorker.removeEventListener('message', onMsg);
-      rigWorker.removeEventListener('error', onErr);
-      rigWorker = null;   // a failed module worker cannot be reused
-      reject(new Error(e.message || 'auto-rig worker failed to start (are vendor/ and models/web/ set up?)'));
+      cleanup();
+      if (rigWorker === w) rigWorker = null;   // a failed module worker cannot be reused
+      reject(new Error(e.message || 'the auto-rig worker failed to start'));
     };
-    rigWorker.addEventListener('message', onMsg);
-    rigWorker.addEventListener('error', onErr);
-    rigWorker.postMessage({ type: 'run', id, bitmap, name, backend }, [bitmap]);
+    w.addEventListener('message', onMsg);
+    w.addEventListener('error', onErr);
+    w.postMessage({ ...msg, id }, transfer);
   });
+}
+
+const fmtMB = (b) => `${Math.round(b / 1e6)} MB`;
+
+function showDownload(m) {
+  const step = `${fmtMB(m.loaded)} / ${fmtMB(m.total)}`;
+  status(`Downloading models: ${step}…`);
+  showProgress(m.total ? m.loaded / m.total : 0, step, 'Downloading models (first time only)…');
+}
+
+// Run every detector on `imageBlob` in the worker. Resolves to { detect, depthBlob, maskBlob, … }.
+async function detectInBrowser(imageBlob, name, onProgress) {
+  const bitmap = await createImageBitmap(imageBlob, { imageOrientation: 'from-image' });
+  const backend = S.backend === 1 ? 'webgpu' : 'wasm';
+  navigator.storage?.persist?.();   // keep the downloaded models from being evicted
+  return workerCall({ type: 'run', bitmap, name, backend }, [bitmap], { progress: onProgress, download: showDownload });
+}
+
+// Models: show whether they still need downloading, and offer download / delete.
+async function refreshModelStatus() {
+  if (location.protocol === 'file:') return;
+  try {
+    const m = await workerCall({ type: 'modelStatus' });
+    $('modelStatus').textContent = m.missingBytes
+      ? `Models: ${fmtMB(m.missingBytes)} to download on first use.`
+      : `Models: ready${m.cached ? '' : ' (local folder)'}, ${fmtMB(m.totalBytes)}.`;
+    $('modelDownload').hidden = !m.missingBytes;
+    $('modelClear').hidden = !m.cached;
+  } catch (err) {
+    $('modelStatus').textContent = `Models: unavailable (${err.message})`;
+  }
+}
+
+async function modelAction(type) {
+  if (rigBusy) return;
+  rigBusy = true;
+  $('detectBtn').disabled = true;
+  try {
+    if (type === 'download') {
+      navigator.storage?.persist?.();
+      showProgress(0, '', 'Downloading models…');
+      await workerCall({ type: 'download' }, [], { download: showDownload });
+      status('Models downloaded.');
+    } else if (confirm('Delete the downloaded detection models? They will be downloaded again when needed.')) {
+      await workerCall({ type: 'clearModels' });
+      status('Downloaded models deleted.');
+    }
+  } catch (err) {
+    status(`Model ${type} failed: ${err.message}`);
+  } finally {
+    rigBusy = false;
+    $('detectBtn').disabled = false;
+    showProgress(null);
+    refreshModelStatus();
+  }
 }
 
 // Rig the current image: use the cached result unless `force`, otherwise detect and cache.
@@ -1581,7 +1638,7 @@ let rigBusy = false;
 async function autoRig({ force = false } = {}) {
   const { imageBlob, name } = avatar;
   if (!imageBlob || rigBusy) return;
-  if (location.protocol === 'file:') { status('Auto-rig needs the page served over http (see tools/serve.py).'); return; }
+  if (location.protocol === 'file:') { status('Auto-rig needs the page served over http (see tools/serve.mjs).'); return; }
   rigBusy = true;
   $('detectBtn').disabled = true;
   const t0 = performance.now();
@@ -1613,6 +1670,7 @@ async function autoRig({ force = false } = {}) {
     rigBusy = false;
     $('detectBtn').disabled = false;
     showProgress(null);
+    refreshModelStatus();
     // An image dropped while this one was rigging still needs its own rig.
     if (avatar.needsRig && avatar.imageBlob !== imageBlob) autoRig();
   }
@@ -1682,6 +1740,7 @@ try {
   resize();
   requestAnimationFrame(frame);
   initTests();
+  refreshModelStatus();
 } catch (err) {
   status(`Error: ${err.message}`);
   console.error(err);

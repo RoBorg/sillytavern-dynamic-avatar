@@ -1,21 +1,50 @@
-// Auto-rig worker: runs every detector on an image in the browser (onnxruntime-web) and returns
-// the same depth map, mask and detections that tools/precompute.py writes, so index.html can use
-// either. Runs as a module worker; models come from models/web/ (see tools/setup_web.py).
+// Auto-rig worker: runs every detector on an image in the browser (onnxruntime-web) and returns a
+// depth map, a character mask and detections (head, face, eyes, body parts, face landmarks, pose)
+// for index.html to build its rig from. Runs as a module worker.
 //
-// Message in:  { type: 'run', id, bitmap: ImageBitmap (EXIF-corrected), name, backend: 'auto'|'webgpu'|'wasm' }
-// Messages out: { type: 'progress', id, step, index, total }
-//               { type: 'done', id, detect, depthBlob, maskBlob, timings, backend }
-//               { type: 'error', id, message }
+// Models are downloaded from Hugging Face on first use (pinned revisions, size + SHA-256 checked)
+// and kept in the browser's Cache Storage, so later runs work offline. A local copy in models/
+// next to this file is used instead when present (offline installs, tests).
+//
+// Requests (each with an `id`):
+//   { type: 'run', id, bitmap: ImageBitmap (EXIF-corrected), name, backend: 'wasm'|'webgpu' }
+//   { type: 'modelStatus', id }   -> { missingBytes, totalBytes, cached, local, count }
+//   { type: 'download', id }      -> fetch every missing model now
+//   { type: 'clearModels', id }   -> delete downloaded models
+// Replies: { type: 'progress', id, step, index, total } (detection steps)
+//          { type: 'download', id, loaded, total, file } (model download bytes)
+//          { type: 'done', id, ...result } or { type: 'error', id, message }
 
 import * as ort from './vendor/onnxruntime-web/ort.webgpu.min.mjs';
 
 ort.env.wasm.wasmPaths = new URL('./vendor/onnxruntime-web/', import.meta.url).href;
-// Threads need cross-origin isolation (tools/serve.py sends the headers); otherwise use one.
+// Threads need cross-origin isolation (tools/serve.mjs sends the headers); otherwise use one.
 ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(8, navigator.hardwareConcurrency || 4) : 1;
 ort.env.logLevel = 'error';
 
 const SESSION_OPTS = { graphOptimizationLevel: 'all', logSeverityLevel: 3 };
-const MODEL_DIR = new URL('./models/web/', import.meta.url).href;
+const LOCAL_MODEL_DIR = new URL('./models/', import.meta.url).href;
+const MODEL_CACHE = 'dynamic-avatar-models-v1';
+const hf = (repo, rev, path) => `https://huggingface.co/${repo}/resolve/${rev}/${path}`;
+const MODELS = {
+  'head.onnx': { url: hf('deepghs/anime_head_detection', '06604feee81983792a57c21081e539c0ae229833', 'head_detect_v2.0_s/model.onnx'),
+    size: 44585386, sha256: '6679f9b71192298bbf174d82e9e5581c3237b0c3dc67deace7cdbf686b070a00' },
+  'face.onnx': { url: hf('deepghs/anime_face_detection', '784dc4c0bb692351ddcdbe6131a050b17d3025d5', 'face_detect_v1.4_s/model.onnx'),
+    size: 44583229, sha256: '403b5bc93b6ff789b7d183418df4a1364049bac00c24acd927604a7ff6891483' },
+  'eye.onnx': { url: hf('deepghs/anime_eye_detection', 'ba69e3ee3b0b23e7c948994e182f06cd46e534f1', 'eye_detect_v1.0_s/model.onnx'),
+    size: 44583228, sha256: '7c5f0259103cc407e2a0f0b047a51271246b9525d27920315295a54367c5c583' },
+  'booru.onnx': { url: hf('deepghs/booru_yolo', '0b38996f5c4dd9c391596c5d5579f44b1b8bc083', 'yolov8s_aa11/model.onnx'),
+    size: 44610636, sha256: 'c98f041060ff55ba03b67612c44b9e2867e8056a0c26ae170b8fb14dfa0b2ac3' },
+  // ailia-models' ONNX export of hysts/anime-face-detector (MIT), re-hosted because the original has no CORS.
+  'landmarks.onnx': { url: hf('RoBorg/anime-face-hrnetv2-onnx', 'ea96bf499bcf3a56e8a2531d83debd3cc7be68b0', 'anime-face_hrnetv2.onnx'),
+    size: 38601913, sha256: 'bfee98eefbff86838e58b753849766498e77a0abf47cb6a6619620e2ed4137fb' },
+  'isnetis.onnx': { url: hf('skytnt/anime-seg', '493cb60893f47441b26ec4fb9a306bce9e342982', 'isnetis.onnx'),
+    size: 176069933, sha256: 'f15622d853e8260172812b657053460e20806f04b9e05147d49af7bed31a6e99' },
+  'dwpose.onnx': { url: hf('yzd-v/DWPose', '1a7144101628d69ee7a3768d1ee3a094070dc388', 'dw-ll_ucoco_384.onnx'),
+    size: 134399116, sha256: '724f4ff2439ed61afb86fb8a1951ec39c6220682803b4a8bd4f598cd913b1843' },
+  'depth.onnx': { url: hf('onnx-community/depth-anything-v2-small', '4472b7362082ad9968fee890ca0f1e5aca36b93d', 'onnx/model.onnx'),
+    size: 99060839, sha256: 'afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c' },
+};
 const PROC_MAX = 1600;      // longest side used for detection
 const DEPTH_SIDE = 728;     // Depth Anything input, multiple of 14
 const IMAGENET_MEAN = [0.485, 0.456, 0.406];
@@ -23,6 +52,107 @@ const IMAGENET_STD = [0.229, 0.224, 0.225];
 const BOORU_LABELS = ['head', 'bust', 'boob', 'shld', 'sideb', 'belly', 'nopan', 'butt', 'ass', 'split', 'sprd',
   'vsplt', 'vsprd', 'hip', 'wing', 'feral', 'hdrago', 'hpony', 'hfox', 'hrabb', 'hcat', 'hbear', 'jacko', 'jackx',
   'hhorse', 'hbird'];
+
+// ---------------------------------------------------------------------------
+// Model files: browser cache -> local models/ -> Hugging Face (then cached)
+// ---------------------------------------------------------------------------
+const localAvailable = new Map();   // file -> bool, checked once per worker
+
+async function hasLocal(file) {
+  if (!localAvailable.has(file)) {
+    let ok = false;
+    try {
+      const r = await fetch(LOCAL_MODEL_DIR + file, { method: 'HEAD' });
+      ok = r.ok && +r.headers.get('content-length') === MODELS[file].size;
+    } catch { /* not served */ }
+    localAvailable.set(file, ok);
+  }
+  return localAvailable.get(file);
+}
+
+async function isCached(file) {
+  const cache = await caches.open(MODEL_CACHE);
+  return !!(await cache.match(MODELS[file].url));
+}
+
+async function sha256Hex(buf) {
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', buf));
+  return [...h].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// Download one model with byte progress, verify it, and store it in the cache.
+async function downloadModel(file, onBytes) {
+  const m = MODELS[file];
+  let res;
+  try {
+    res = await fetch(m.url);
+  } catch (e) {
+    throw new Error(`could not download ${file} (offline?)`);
+  }
+  if (!res.ok) throw new Error(`could not download ${file}: HTTP ${res.status}`);
+  const buf = new Uint8Array(m.size);
+  const reader = res.body.getReader();
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (n + value.length > m.size) throw new Error(`${file}: larger than expected`);
+    buf.set(value, n);
+    n += value.length;
+    onBytes(value.length);
+  }
+  if (n !== m.size) throw new Error(`${file}: download incomplete (${n} of ${m.size} bytes)`);
+  if (await sha256Hex(buf) !== m.sha256) throw new Error(`${file}: checksum mismatch`);
+  const cache = await caches.open(MODEL_CACHE);
+  await cache.put(m.url, new Response(buf, { headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(m.size) } }));
+  return buf.buffer;
+}
+
+async function modelStatus() {
+  let missingBytes = 0, totalBytes = 0, cached = 0, local = 0;
+  const files = Object.keys(MODELS);
+  for (const f of files) {
+    totalBytes += MODELS[f].size;
+    if (await isCached(f)) cached++;
+    else if (await hasLocal(f)) local++;
+    else missingBytes += MODELS[f].size;
+  }
+  return { missingBytes, totalBytes, cached, local, count: files.length };
+}
+
+// Download every model that is neither cached nor available locally, reporting total progress.
+async function ensureModels(onProgress) {
+  const missing = [];
+  for (const f of Object.keys(MODELS)) if (!(await isCached(f)) && !(await hasLocal(f))) missing.push(f);
+  const total = missing.reduce((a, f) => a + MODELS[f].size, 0);
+  let loaded = 0;
+  for (const f of missing) {
+    onProgress({ loaded, total, file: f });
+    await downloadModel(f, (b) => {
+      loaded += b;
+      onProgress({ loaded, total, file: f });
+    });
+  }
+}
+
+// Progress callback for ensureModels that posts at most ~10 updates a second.
+function postDownloadProgress(id) {
+  let last = 0;
+  return (p) => {
+    const now = performance.now();
+    if (now - last < 100 && p.loaded < p.total) return;
+    last = now;
+    self.postMessage({ type: 'download', id, ...p });
+  };
+}
+
+async function loadModel(file) {
+  const cache = await caches.open(MODEL_CACHE);
+  const hit = await cache.match(MODELS[file].url);
+  if (hit) return hit.arrayBuffer();
+  if (await hasLocal(file)) return (await fetch(LOCAL_MODEL_DIR + file)).arrayBuffer();
+  return downloadModel(file, () => {});
+}
 
 // ---------------------------------------------------------------------------
 // Sessions
@@ -38,9 +168,7 @@ async function hasWebGPU() {
 
 // backend: 'webgpu' (experimental; falls back to WASM per model if a model fails to load) or 'wasm'.
 async function withSession(file, backend, fn) {
-  const res = await fetch(MODEL_DIR + file);
-  if (!res.ok) throw new Error(`models/web/${file} not found (run tools/setup_web.py)`);
-  const buf = await res.arrayBuffer();
+  const buf = await loadModel(file);
   let session = null, used = 'wasm';
   if (backend === 'webgpu' && await hasWebGPU()) {
     try {
@@ -127,7 +255,7 @@ function percentile(arr, p) {
 }
 
 // ---------------------------------------------------------------------------
-// Detectors (ports of the imgutils / precompute.py pre- and post-processing)
+// Detectors (ports of the dghs-imgutils pre- and post-processing for each model)
 // ---------------------------------------------------------------------------
 function nms(boxes, scores, iouThr) {
   const order = scores.map((s, i) => i).sort((a, b) => scores[b] - scores[a]);
@@ -174,7 +302,7 @@ async function yolo(session, small, sw, sh, { conf, iou, labels }) {
   });
 }
 
-// Highest-scoring detection, preferring ones overlapping `near` (same rule as precompute.py).
+// Highest-scoring detection, preferring ones overlapping `near`.
 function best(dets, near) {
   if (!dets.length) return null;
   const ov = (b) => {
@@ -254,7 +382,7 @@ async function segment(session, small, sw, sh) {
   return resizeFloat(cropM, w, h, sw, sh);
 }
 
-// Keep only mask components that overlap the character box (precompute.py clean_mask).
+// Keep only mask components that overlap the character box (drops stray background blobs).
 function cleanMask(mask, w, h, keepBox) {
   const lab = new Int32Array(w * h);
   const areas = [0], inside = [0];
@@ -323,6 +451,9 @@ async function depthMap(session, small, sw, sh) {
 // Pipeline
 // ---------------------------------------------------------------------------
 async function run({ id, bitmap, name, backend }) {
+  // Fetch any missing models first so the download shows as one progress bar.
+  await ensureModels(postDownloadProgress(id));
+
   const W = bitmap.width, H = bitmap.height;
   const sc = Math.min(1, PROC_MAX / Math.max(W, H));
   const sw = Math.max(1, Math.round(W * sc)), sh = Math.max(1, Math.round(H * sc));
@@ -389,9 +520,17 @@ async function run({ id, bitmap, name, backend }) {
 
 self.onmessage = async (e) => {
   const msg = e.data;
-  if (msg.type !== 'run') return;
   try {
-    const r = await run(msg);
+    let r;
+    if (msg.type === 'run') r = await run(msg);
+    else if (msg.type === 'modelStatus') r = await modelStatus();
+    else if (msg.type === 'download') {
+      await ensureModels(postDownloadProgress(msg.id));
+      r = await modelStatus();
+    } else if (msg.type === 'clearModels') {
+      await caches.delete(MODEL_CACHE);
+      r = await modelStatus();
+    } else return;
     self.postMessage({ type: 'done', id: msg.id, ...r });
   } catch (err) {
     self.postMessage({ type: 'error', id: msg.id, message: err && err.message ? err.message : String(err) });
