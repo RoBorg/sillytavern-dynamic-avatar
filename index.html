@@ -33,8 +33,15 @@
   #gl { transition: opacity 0.5s, filter 0.5s; }
   body.rigging #gl { opacity: 0.3; filter: grayscale(0.5); }
   #rigging {
-    position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
-    gap: 10px; pointer-events: none; opacity: 0; transition: opacity 0.4s; text-shadow: 0 1px 4px #000;
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    pointer-events: none; opacity: 0; transition: opacity 0.4s; z-index: 5;   /* above the canvas */
+  }
+  /* A dark card keeps the text readable over any image or page background. */
+  #rigging .card {
+    display: flex; flex-direction: column; align-items: center; gap: 10px; max-width: calc(100% - 24px);
+    padding: 16px 22px; border-radius: 10px; background: rgba(16, 16, 22, 0.82);
+    border: 1px solid rgba(255, 255, 255, 0.08); box-shadow: 0 4px 24px rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(6px); text-align: center; box-sizing: border-box;
   }
   body.rigging #rigging { opacity: 1; }
   #rigging .spinner {
@@ -58,16 +65,19 @@
   html.embed, html.embed body { background: transparent; }
   html.embed #panel, html.embed #drop { display: none !important; }
   html.embed #rigging .title { font-size: 14px; }
-  html.embed #progress { width: 60%; max-width: 220px; }
+  html.embed #rigging .card { padding: 12px 14px; }
+  html.embed #progress { width: 160px; max-width: 100%; }
   .hint { color: #777; font-size: 11px; margin-top: 4px; }
 </style>
 </head>
 <body>
 <div id="rigging">
-  <div class="spinner"></div>
-  <div class="title" id="rigTitle">Rigging avatar…</div>
-  <div id="rigStep"></div>
-  <div id="progress"><div id="progressBar"></div></div>
+  <div class="card">
+    <div class="spinner"></div>
+    <div class="title" id="rigTitle">Rigging avatar…</div>
+    <div id="rigStep"></div>
+    <div id="progress"><div id="progressBar"></div></div>
+  </div>
 </div>
 <div id="stage">
   <canvas id="gl"></canvas>
