@@ -39,7 +39,8 @@ MODELS = {
     'isnetis.onnx': ('skytnt/anime-seg', 'isnetis.onnx'),
     'dwpose.onnx': ('yzd-v/DWPose', 'dw-ll_ucoco_384.onnx'),
     'depth.onnx': ('onnx-community/depth-anything-v2-small', 'onnx/model.onnx'),
-    'landmarks.onnx': 'https://storage.googleapis.com/ailia-models/anime-face-detector/anime-face_hrnetv2.onnx',
+    # ailia-models' ONNX export of hysts/anime-face-detector, re-hosted on Hugging Face for CORS.
+    'landmarks.onnx': ('RoBorg/anime-face-hrnetv2-onnx', 'anime-face_hrnetv2.onnx'),
 }
 
 
