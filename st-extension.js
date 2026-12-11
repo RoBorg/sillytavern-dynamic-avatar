@@ -214,7 +214,25 @@ async function init() {
   es[MODULE] = Object.assign({}, DEFAULTS, es[MODULE]);
   settings = es[MODULE];
 
+  // Listen before the frame exists: it says 'ready' as soon as it has booted, which can be before
+  // the imports below finish. The 'hello' on load covers a frame that booted before we listened.
+  addEventListener('message', (e) => {
+    if (e.source !== frame?.contentWindow || e.data?.source !== 'dynamic-avatar') return;
+    if (e.data.type === 'ready') {
+      if (frameReady) return;   // both the boot message and the answer to 'hello' arrived
+      frameReady = true;
+      sendSettings();
+      currentUrl = null;
+      updateAvatar();
+    } else if (e.data.type === 'status') {
+      setStatus(e.data.text);
+    } else if (e.data.type === 'hover') {
+      // Over the character: let the frame take clicks (poke / bounce). Elsewhere clicks pass through.
+      frame.classList.toggle('dynamic-avatar-hover', !!e.data.over);
+    }
+  });
   createHolder();
+  frame.addEventListener('load', () => frame.contentWindow.postMessage({ type: 'hello' }, location.origin));
   createSettings();
   applyLayout();
 
@@ -232,20 +250,6 @@ async function init() {
     console.warn('[Dynamic Avatar] Character Expressions not available; expressions disabled', err);
   }
 
-  addEventListener('message', (e) => {
-    if (e.source !== frame?.contentWindow || e.data?.source !== 'dynamic-avatar') return;
-    if (e.data.type === 'ready') {
-      frameReady = true;
-      sendSettings();
-      currentUrl = null;
-      updateAvatar();
-    } else if (e.data.type === 'status') {
-      setStatus(e.data.text);
-    } else if (e.data.type === 'hover') {
-      // Over the character: let the frame take clicks (poke / bounce). Elsewhere clicks pass through.
-      frame.classList.toggle('dynamic-avatar-hover', !!e.data.over);
-    }
-  });
   document.addEventListener('pointermove', onPointerMove, { passive: true });
   document.addEventListener('pointerleave', () => send({ type: 'pointer', x: 0, y: 0, inside: false }));
 

@@ -1838,6 +1838,7 @@ if (EMBED) {
         break;
       case 'rerig': autoRig({ force: true }); break;
       case 'bounce': bounce(); break;
+      case 'hello': if (booted) parent.postMessage({ source: 'dynamic-avatar', type: 'ready' }, location.origin); break;
       default: break;
     }
   });
@@ -1846,6 +1847,7 @@ if (EMBED) {
 // ---------------------------------------------------------------------------
 // Boot
 // ---------------------------------------------------------------------------
+let booted = false;
 try {
   buildControls();
   buildExpressionUI();
@@ -1853,7 +1855,9 @@ try {
   avatar.rig = { head: null, eyes: [], bodies: [], chest: null, bottomY: 1, shoulderY: 0.3, notes: [] };
   resize();
   requestAnimationFrame(frame);
+  booted = true;
   if (EMBED) {
+    // The extension may not be listening yet; it also asks with 'hello' once it is.
     parent.postMessage({ source: 'dynamic-avatar', type: 'ready' }, location.origin);
   } else {
     initTests();
