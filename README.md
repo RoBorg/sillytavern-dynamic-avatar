@@ -9,7 +9,7 @@ changes with the chat's mood, the mouth moves while the character talks, and the
 ## Install into SillyTavern
 
 1. Open **Extensions** (the blocks icon), then **Install extension**.
-2. Paste this repository's git URL and install.
+2. Paste `https://github.com/RoBorg/sillytavern-dynamic-avatar` and install.
 3. Reload SillyTavern and open a chat. The avatar appears at the bottom left.
 
 The first avatar downloads the detection models from Hugging Face (about 630 MB, once). Each new avatar then takes
