@@ -29,6 +29,11 @@
     pointer-events: none;
 }
 
+#dynamicAvatarFrame.dynamic-avatar-hover {
+    pointer-events: auto;
+    cursor: pointer;
+}
+
 .dynamic-avatar-settings small {
     display: block;
     margin-top: 4px;

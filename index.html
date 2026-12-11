@@ -1273,12 +1273,36 @@ const st = {
 };
 
 addEventListener('pointermove', (e) => {
+  if (EMBED) updateHover(e.clientX, e.clientY);
+  if (EMBED && !embed.followMouse) return;
   mouse.x = e.clientX * view.dpr;
   mouse.y = e.clientY * view.dpr;
   mouse.inside = true;
   mouse.lastMove = performance.now();
 });
-document.documentElement.addEventListener('pointerleave', () => { mouse.inside = false; });
+document.documentElement.addEventListener('pointerleave', () => {
+  if (EMBED) updateHover(0, 0, false);
+  else mouse.inside = false;   // embedded: the parent keeps reporting the pointer
+});
+
+// Embedded: is the pointer (frame CSS px) over the character itself? The parent lets the frame
+// take clicks only then, so clicks on the transparent parts still reach the page underneath.
+let hoverOver = false;
+function overCharacter(x, y) {
+  if (!avatar.bitmap || !avatar.rig || rigBusy) return false;
+  const [u, v] = toUV(x * view.dpr, y * view.dpr);
+  if (u < 0 || u > 1 || v < 0 || v > 1) return false;
+  if (embed.background || !avatar.mask) return embed.background;
+  const px = Math.min(avatar.workW - 1, Math.floor(u * avatar.workW));
+  const py = Math.min(avatar.workH - 1, Math.floor(v * avatar.workH));
+  return avatar.mask[py * avatar.workW + px] > 0.5;
+}
+function updateHover(x, y, inside = true) {
+  const over = inside && overCharacter(x, y);
+  if (over === hoverOver) return;
+  hoverOver = over;
+  parent.postMessage({ source: 'dynamic-avatar', type: 'hover', over }, location.origin);
+}
 
 $('gl').addEventListener('pointerdown', (e) => {
   const rig = avatar.rig;
@@ -1799,6 +1823,7 @@ if (EMBED) {
     switch (m.type) {
       case 'load': embedLoad(m.url, m.name); break;
       case 'pointer':
+        updateHover(m.x, m.y, m.inside !== false);
         if (!embed.followMouse) break;
         mouse.x = m.x * view.dpr;
         mouse.y = m.y * view.dpr;

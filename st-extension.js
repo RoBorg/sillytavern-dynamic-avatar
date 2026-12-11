@@ -241,6 +241,9 @@ async function init() {
       updateAvatar();
     } else if (e.data.type === 'status') {
       setStatus(e.data.text);
+    } else if (e.data.type === 'hover') {
+      // Over the character: let the frame take clicks (poke / bounce). Elsewhere clicks pass through.
+      frame.classList.toggle('dynamic-avatar-hover', !!e.data.over);
     }
   });
   document.addEventListener('pointermove', onPointerMove, { passive: true });
